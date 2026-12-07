@@ -4,7 +4,7 @@ const form = document.querySelector('#form');
 const $ = selector => document.querySelector(selector);
 const error = $('#form-error');
 const apiKeyStorageKey = 'agibar.h3.api-key';
-const defaultApiKey = 'sk-agi_bar-static';
+const defaultApiKey = '';
 let defaults, jobId, timer, polling, started;
 let currentCommand = '';
 let previewRevision = 0;
@@ -173,7 +173,7 @@ $('#response-tab').addEventListener('click', () => tab('response'));
 $('#copy').addEventListener('click', async () => { try { await navigator.clipboard.writeText(currentCommand); $('#copy').textContent = '已复制'; } catch { $('#copy').textContent = '请选中命令复制'; } setTimeout(() => { $('#copy').textContent = '复制命令'; }, 2000); });
 api('/api/defaults').then(data => {
   defaults = data; setDefaults();
-  try { form.elements.apiKey.value = localStorage.getItem(apiKeyStorageKey) || defaultApiKey; } catch { form.elements.apiKey.value = defaultApiKey; }
+  try { form.elements.apiKey.value = (localStorage.getItem(apiKeyStorageKey) === 'sk-agi_bar-static' ? '' : localStorage.getItem(apiKeyStorageKey)) || defaultApiKey; } catch { form.elements.apiKey.value = defaultApiKey; }
   refreshHistory(); setInterval(refreshHistory, 5000);
 }).catch(exception => { error.textContent = `无法读取本地配置：${exception.message}`; error.hidden = false; $('#run').disabled = true; });
 

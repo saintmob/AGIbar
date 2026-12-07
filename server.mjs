@@ -7,6 +7,7 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { defaults, validate, command, runCurl } from './lib/h3.mjs';
 import { validateProbe, probeK3 } from './lib/k3.mjs';
+import { validateM4, chatM4 } from './lib/m4.mjs';
 
 export function createApp() {
   const jobs = new Map();
@@ -31,6 +32,18 @@ export function createApp() {
           id: job.id, status: job.status, created: job.created, finished: job.finished ?? null,
         }));
         return json(200, { jobs: history });
+      }
+      if (req.method === 'POST' && path === '/api/m4/chat') {
+        if (!req.headers['content-type']?.startsWith('application/json')) return json(415, { error: '需要 application/json。' });
+        let raw = '';
+        for await (const chunk of req) { raw += chunk; if (Buffer.byteLength(raw) > 64000) return json(413, { error: '请求过大。' }); }
+        let value; try { value = validateM4(JSON.parse(raw)); } catch (error) { return json(400, { error: error.message }); }
+        const controller = new AbortController();
+        const cancel = () => { if (!res.writableEnded) controller.abort(); };
+        res.on('close', cancel);
+        try { const result = await chatM4(value, controller.signal); if (!res.destroyed) return json(result.error ? 502 : 200, result); }
+        finally { res.off('close', cancel); }
+        return;
       }
       if (req.method === 'POST' && path === '/api/k3/probe') {
         if (!req.headers['content-type']?.startsWith('application/json')) return json(415, { error: '需要 application/json。' });
@@ -80,7 +93,7 @@ export function createApp() {
           return;
         }
       }
-      const assets = { '/': ['index.html', 'text/html; charset=utf-8'], '/app.js': ['app.js', 'text/javascript; charset=utf-8'], '/monitor.js': ['monitor.js', 'text/javascript; charset=utf-8'], '/style.css': ['style.css', 'text/css; charset=utf-8'] };
+      const assets = { '/': ['index.html', 'text/html; charset=utf-8'], '/app.js': ['app.js', 'text/javascript; charset=utf-8'], '/monitor.js': ['monitor.js', 'text/javascript; charset=utf-8'], '/m4.js': ['m4.js', 'text/javascript; charset=utf-8'], '/style.css': ['style.css', 'text/css; charset=utf-8'] };
       if (req.method === 'GET' && assets[path]) { const [file, type] = assets[path]; res.writeHead(200, { 'Content-Type': type }); res.end(await readFile(join(base, 'public', file))); return; }
       json(404, { error: '未找到资源。' });
     } catch { if (!res.headersSent) json(500, { error: '本地服务发生错误。' }); else res.end(); }

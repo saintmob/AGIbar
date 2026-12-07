@@ -2,3 +2,5 @@
 @media(min-width:761px) and (max-width:960px){.workspace{grid-template-columns:minmax(290px,380px) minmax(0,1fr)}}
 .k3-monitor{padding:22px 24px}.k3-monitor .panel-title{margin-bottom:18px}.k3-monitor .tag{font-size:10px;color:#b5cd90}.monitor-actions{display:flex;gap:10px}.monitor-actions .primary{flex:initial}.monitor-actions .secondary{padding:10px 14px}#k3-status{font-size:12px;color:#c5d8a5;line-height:1.8;overflow-wrap:anywhere}.k3-monitor #k3-notification{margin:8px 0}.k3-monitor .monitor-limit{margin:8px 0 0}
 .job-history{padding:22px 24px}.job-history .panel-title{margin-bottom:18px}.job-history .tag{font-size:10px;color:#87947b}.job-list{display:flex;flex-direction:column;gap:8px;max-height:220px;overflow:auto}.history-job{padding:12px;border:1px solid #34383d;border-radius:6px;background:#121519;color:#b3bcc8;text-align:left;font-size:11px;line-height:1.8;overflow-wrap:anywhere}.history-job:hover,.history-job.selected{border-color:#8ca664;color:#d2e6af}.history-empty{color:#858996;font-size:12px}.job-history .history-limit{margin:14px 0 0}
+
+.m4-result { white-space: pre-wrap; overflow-wrap: anywhere; }

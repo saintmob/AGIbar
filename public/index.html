@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="zh-CN">
-<head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>H3 Studio · AGIbar</title><link rel="stylesheet" href="/style.css"><script type="module" src="/app.js"></script></head>
+<head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>H3 Studio · AGIbar</title><link rel="stylesheet" href="/style.css"><script type="module" src="/app.js"></script><script type="module" src="/m4.js"></script></head>
 <body>
   <header class="topbar"><a class="brand" href="/"><span class="brand-icon">a</span>AGIbar <span class="slash">/</span> <span class="muted">Playground</span></a><span class="local-badge"><i></i>LOCAL WORKSPACE</span></header>
   <main>
@@ -12,7 +12,7 @@
           <label>Endpoint <input name="endpoint" type="url" required spellcheck="false" autocomplete="off"></label>
           <div class="hint">使用完整的 <code>/videos/sync</code> 地址，非通用 /v1 Base URL。</div>
           <label>API key<div class="key-row"><input name="apiKey" type="password" required placeholder="输入你的 API key" autocomplete="off" spellcheck="false"><button id="show-key" type="button" aria-label="显示 API key" aria-pressed="false">显示</button><button id="forget-key" type="button" aria-label="清除浏览器中保存的 API key">清除</button></div></label>
-          <div class="hint">已预填店内 Key，并保存在此浏览器的 localStorage；不会发送到项目文件或本地诊断文件。</div>
+          <div class="hint">请输入个人 AGIBar key，保存在此浏览器的 localStorage；不会写入项目文件。</div>
           <div class="divider"></div>
           <div class="label-row"><label for="prompt">提示词</label><span id="prompt-count">0 / 20,000</span></div>
           <textarea id="prompt" name="prompt" maxlength="20000" required rows="5"></textarea>
@@ -36,6 +36,12 @@
           <p id="history-error" class="form-error" role="status" hidden></p>
           <div id="job-list" class="job-list" aria-label="H3 历史任务"></div>
           <p class="hint history-limit">仅保留当前本地服务进程的任务；任务创建满 1 小时后清理（运行中不清理）。重启服务后历史和临时视频无法恢复，请及时下载。</p>
+        </section>
+        <section class="panel" aria-labelledby="m4-title">
+          <div class="panel-title"><h2 id="m4-title">MiniMax-M4 对话</h2><span class="tag">MiniMax-M4</span></div>
+          <p class="hint">使用左侧个人 AGIBar key；单轮对话，发送可能消耗额度。</p>
+          <form id="m4-form"><label>提示词<textarea id="m4-prompt" rows="5" maxlength="20000" required></textarea></label><button id="m4-send" class="primary" type="submit">发送消息</button><button id="m4-cancel" type="button" class="secondary" hidden>取消等待</button></form>
+          <p id="m4-status" role="status" aria-live="polite">准备就绪。</p><pre id="m4-result" class="m4-result"></pre>
         </section>
         <section class="panel k3-monitor" aria-labelledby="k3-title">
           <div class="panel-title"><h2 id="k3-title">Kimi K3.1 Pro 可用性监测</h2><span class="tag">k3.1-pro</span></div>
