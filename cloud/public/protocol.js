@@ -1,5 +1,45 @@
 export const H3_ENDPOINT = 'https://token.agi.bar/minimax-h3/head/v1/videos/sync';
-export const KIMI_ENDPOINT = 'https://token.agi.bar/v1/chat/completions';
+export const TOKEN_BASE = 'https://token.agi.bar/v1';
+export const MODELS_ENDPOINT = `${TOKEN_BASE}/models`;
+export const CHAT_ENDPOINT = `${TOKEN_BASE}/chat/completions`;
+
+export function personalKey(value) {
+  if (typeof value !== 'string') return '';
+  const key = value.trim();
+  return key.length === 53 && key.startsWith('sk-agibar-') && !/\s|\0/.test(key) ? key : '';
+}
+
+export const H3_MODEL = Object.freeze({
+  id: 'minimax-h3',
+  name: 'MiniMax H3',
+  capability: 'h3-video',
+  source: 'discovered',
+});
+
+// The guide documents only this video protocol. Catalog names identify H3,
+// but cannot change the endpoint or grant a protocol to other video models.
+const h3Names = new Set(['h3', 'minimax h3', 'minimax-h3', 'minimax-h3/head']);
+const looksLikeH3 = id => /^(?:minimax[-_. /:]*)?h3(?:$|[-_. /:])/i.test(id);
+const knownChatWithoutMode = new Set(['MiniMax-M4']);
+
+export function modelCatalog(data, apiKey) {
+  if (!Array.isArray(data?.data) || data.error) throw new Error('接口未返回有效的模型列表。');
+  const models = new Map();
+  for (const entry of data.data) {
+    const id = entry?.id;
+    if (typeof id !== 'string' || !id || id.length > 200 || /[\x00-\x1f\x7f]/.test(id) || id !== id.trim() || (apiKey && id.includes(apiKey))) continue;
+    if (h3Names.has(id.toLowerCase())) {
+      models.set(entry.id, { ...H3_MODEL, id: entry.id });
+    } else if (!looksLikeH3(id) && (entry.mode === 'chat' || (entry.mode == null && knownChatWithoutMode.has(id)))) {
+      models.set(id, { id, name: id, capability: 'chat', source: 'discovered' });
+    }
+  }
+  return [...models.values()];
+}
+
+export function modelsRequest(apiKey, signal) {
+  return { method: 'GET', headers: { Authorization: `Bearer ${apiKey}` }, cache: 'no-store', redirect: 'error', signal };
+}
 export function validateH3(input) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('请求必须是对象。');
   if (typeof input.prompt !== 'string' || !input.prompt.trim() || input.prompt.length > 20000) throw new Error('提示词须为 1–20,000 字符。');
@@ -22,18 +62,22 @@ export function h3Request(input, apiKey, signal) {
   for (const [name, value_] of Object.entries(value)) body.set(name, name === 'extra_params' ? JSON.stringify(value_) : String(value_));
   return { method:'POST', headers:{Authorization:`Bearer ${apiKey}`}, body, redirect:'error', signal };
 }
-export function h3HealthRequest(apiKey, signal) {
-  // `OPTIONS` only succeeds as the browser's CORS preflight; the subsequent
-  // application request is 405. Send a deliberately incomplete JSON payload
-  // instead: H3 rejects it at input validation (HTTP 400) before a job exists.
-  return { method:'POST', headers:{Authorization:`Bearer ${apiKey}`,'Content-Type':'application/json'}, body:'{}', redirect:'error', signal };
+const standardBudget = Object.freeze({ initial: 2048, max: 4096 });
+const deepSeekFlashBudget = Object.freeze({ initial: 8192, max: 8192 });
+const miniMaxM4Budget = Object.freeze({ initial: 8192, max: 16384 });
+
+export function chatBudget(model) {
+  if (model === 'deepseek-v4-flash') return deepSeekFlashBudget;
+  if (model === 'MiniMax-M4') return miniMaxM4Budget;
+  return standardBudget;
 }
-export function kimiRequest(apiKey, signal, content = 'Hi', maxTokens = 1) {
+
+export function chatRequest(model, apiKey, signal, content, maxTokens) {
   if (typeof content !== 'string' || !content.trim() || content.length > 20000) throw new Error('提示词须为 1–20,000 字符。');
-  if (!Number.isInteger(maxTokens) || maxTokens < 1 || maxTokens > 4096) throw new Error('最大输出 Tokens 须为 1–4096。');
-  return { method:'POST', headers:{Authorization:`Bearer ${apiKey}`,'Content-Type':'application/json'}, body:JSON.stringify({model:'k3.1-pro',messages:[{role:'user',content}],max_tokens:maxTokens,stream:false}),redirect:'error',signal };
+  const { max } = chatBudget(model);
+  if (!Number.isInteger(maxTokens) || maxTokens < 1 || maxTokens > max) throw new Error(`输出上限须为 1–${max} Tokens。`);
+  return { method:'POST', headers:{Authorization:`Bearer ${apiKey}`,'Content-Type':'application/json',Accept:'text/event-stream, application/json'}, body:JSON.stringify({model,messages:[{role:'user',content}],max_tokens:maxTokens,stream:true}),redirect:'error',signal };
 }
-export function isAvailable(response, data) { return response.ok && !data?.error && Array.isArray(data?.choices) && data.choices.some(c => c?.message && typeof c.message === 'object'); }
 export async function readLimited(response, limit = 48 * 1024 * 1024) {
   const reader = response.body?.getReader();if(!reader)return new Uint8Array();
   const chunks=[];let size=0;
@@ -45,4 +89,23 @@ export function isMp4(bytes) { return bytes.length >= 12 && new TextDecoder().de
 export function containsSecret(bytes, apiKey) {
   const secret=new TextEncoder().encode(apiKey);if(!secret.length)return false;
   outer:for(let i=0;i<=bytes.length-secret.length;i++){for(let j=0;j<secret.length;j++)if(bytes[i+j]!==secret[j])continue outer;return true;}return false;
+}
+
+export async function readJson(response, apiKey, limit) {
+  const bytes = await readLimited(response, limit);
+  if (containsSecret(bytes, apiKey)) throw new Error('上游响应包含密钥，已阻止显示或保存。');
+  try { return JSON.parse(new TextDecoder().decode(bytes)); }
+  catch { throw new Error('接口未返回有效的 JSON。'); }
+}
+
+export function upstreamError(status) {
+  if (status === 401 || status === 403) return `HTTP ${status}：请检查店内 token key 和服务权限。`;
+  if (status === 429) return 'HTTP 429：请求过多或额度受限，请稍后重试。';
+  return `上游返回 HTTP ${status}，请稍后重试。`;
+}
+
+export function requestError(error, signal) {
+  if (signal.aborted) return '等待已取消或超时。';
+  if (error instanceof TypeError) return '连接失败。请检查店内 WiFi；浏览器无法区分网络和上游 CORS 错误。';
+  return error.message;
 }

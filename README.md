@@ -1,6 +1,6 @@
 # AGIbar · H3 Studio
 
-> 公共站点新版本见 [cloud/README.md](cloud/README.md)：Cloudflare 静态托管、MiniMax / Kimi 模型页签各自提供健康探测、Playground 与本地配置提示词，店内浏览器直连与访客 localStorage。以下内容仅描述保留的旧版 Node + curl 本地工作台。
+> 公共站点新版本见 [cloud/README.md](cloud/README.md)：Cloudflare 静态托管。使用店内 token key 发现对话模型，包括 MiniMax-M4，并在发现 H3 时显示视频页签。以下内容仅描述保留的旧版 Node + curl 本地工作台。
 
 本地运行的 MiniMax H3 视频测试工作台。浏览器配置请求，本地 Node 服务使用真正的 **curl** 调用同步接口，展示 MP4、HTTP 状态、错误响应与命令预览。没有第三方运行依赖，也不需要前端构建。
 
@@ -17,7 +17,7 @@ node server.mjs
 
 打开 <http://127.0.0.1:4317>。如端口已占用，可以使用 `PORT=4318 node server.mjs`。无需安装 npm/pnpm 包；也可用 `pnpm start`。
 
-1. 输入自己的 API key，确认完整 H3 endpoint。
+1. 输入自己的 AGIBar 个人 API key，确认完整 H3 endpoint。页面右侧也可使用 MiniMax-M4 单轮对话。
 2. 修改提示词、尺寸、帧率及高级参数，检查右侧 curl 命令。
 3. 点击「生成视频」。真实请求可能产生服务端费用，界面不会自动发送生成请求。
 4. 成功后播放或下载 `h3-video.mp4`；失败时查看「响应详情」中的 HTTP 状态、curl 退出码、stderr、响应头与响应体。
@@ -37,7 +37,7 @@ node server.mjs
 
 ## 密钥与本地数据
 
-- API key 默认预填店内静态 Key，并在此浏览器的 `localStorage` 保存，便于下次打开继续使用。可用输入框旁的「清除」删除已保存值；它不会写入服务端、项目文件或终端日志。请不要在共用浏览器中保存自己的其他密钥。
+- API key 在此浏览器的 `localStorage` 保存，便于下次打开继续使用。可用输入框旁的「清除」删除已保存值；它不会写入服务端、项目文件或终端日志。请不要在共用浏览器中保存自己的其他密钥。
 - 网页命令只使用 `$H3_API_KEY` 占位。复制到终端执行前，自行设置环境变量；不要把真实 key 贴进共享截图或 Git。
 - 实际调用通过 `spawn('curl', args)` 执行，不使用 shell。Authorization 经 stdin 传给 `curl --header @-`，不放入 curl 进程参数；不加载用户 `.curlrc`，不跟随重定向。H3 请求强制 `--http1.1`，避开该店内链路已观察到的 HTTP/2 framing 错误。
 - 服务仅监听 `127.0.0.1`，验证 Host 和 Origin，仅接受 JSON 请求，不允许跨域调用。不应直接暴露在公网。

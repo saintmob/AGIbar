@@ -1,4 +1,7 @@
-import { H3_ENDPOINT, KIMI_ENDPOINT, h3Request, h3HealthRequest, kimiRequest, isAvailable, readLimited, isMp4, containsSecret } from './protocol.js';
+import { H3_ENDPOINT, MODELS_ENDPOINT, h3Request, modelsRequest, modelCatalog, personalKey, readJson, requestError, upstreamError, readLimited, isMp4, containsSecret } from './protocol.js';
+import { mountChat } from './chat.js';
+import { mountLocalTools } from './local-tools.js';
+import { bindTabKeyboard } from './tabs.js';
 const $ = selector => document.querySelector(selector);
 const form = $('#h3-form');
 const defaults = { prompt: 'A cinematic paper boat crosses a rain puddle while rainfall and distant city ambience remain synchronized.', width: 1024, height: 576, aspect_ratio: '16:9', fps: 24, seed: 1101, num_inference_steps: 50, flow_shift: 12, extra_params: { task: 't2va', duration: 5, audio_flow_shift: 3 } };
@@ -15,33 +18,18 @@ history = history.filter(job => job && typeof job.id === 'string').slice(0,10);
 for (const job of history) if (job.status === 'running') { job.status = 'interrupted'; job.message = '页面已重新打开，原同步请求无法恢复；请先确认上游情况，再决定是否重新生成。'; }
 save('history', history);
 try { localStorage.removeItem(namespace + 'monitor'); } catch {}
-let settings = load('settings', {});
-if (!settings || typeof settings !== 'object') settings = {};
-settings = { apiKey: settings.apiKey };
-settings.apiKey ??= 'sk-agi_bar-static';
-$('#api-key').value = settings.apiKey;
-save('settings',settings);
-let theme = load('theme', 'system');
+const savedSettings = load('settings', {});
+let apiKey = personalKey(savedSettings?.apiKey);
+// Migrate the retired one-model storage format, without adding a catalog entry.
+const legacyChatId = 'k3.1-pro';
+const legacyChat = load('kimi-chat', null);
+if (legacyChat && !load(`chat.${legacyChatId}`, null)) save(`chat.${legacyChatId}`, legacyChat);
+if (apiKey) save('settings', { apiKey });
+else { try { localStorage.removeItem(namespace + 'settings'); } catch {} }
+let theme = load('theme', 'dark');
 function applyTheme() { const dark = theme === 'dark' || (theme === 'system' && typeof matchMedia === 'function' && matchMedia('(prefers-color-scheme: dark)').matches); if (document.documentElement?.dataset) document.documentElement.dataset.theme = dark ? 'dark' : 'light'; $('#theme-toggle').textContent = dark ? '☀︎ 浅色' : '◐ 深色'; }
 applyTheme();
 $('#theme-toggle').addEventListener('click', () => { theme = document.documentElement?.dataset?.theme === 'dark' ? 'light' : 'dark'; save('theme', theme); applyTheme(); });
-let selectedTab = load('tab', 'minimax');
-function switchTab(name) {
-  selectedTab = name;
-  for (const tab of ['minimax','kimi']) { const active = tab === name; $(`#${tab}`).hidden = !active; $(`#tab-${tab}`).classList.toggle('active',active); $(`#tab-${tab}`).setAttribute('aria-selected',String(active)); }
-  save('tab', name);
-}
-for (const name of ['minimax','kimi']) $(`#tab-${name}`).addEventListener('click', () => switchTab(name));
-switchTab(selectedTab === 'kimi' ? 'kimi' : 'minimax');
-$('#open-config').addEventListener('click', () => $('#config').showModal());
-$('#save-config').addEventListener('click', () => {
-  const key = $('#api-key').value.trim();
-  if (!key || /[\r\n\0]/.test(key)) { $('#storage-warning').textContent = '请填写有效 API key。'; return; }
-  if (active || chatController || healthControllers.minimax || healthControllers.kimi) { $('#storage-warning').textContent = '请等待或取消当前请求后更新配置。'; return; }
-  settings = { apiKey:key }; save('settings',settings);
-  $('#config').close();
-});
-$('#show-key').addEventListener('click', () => { const show = $('#api-key').type === 'password'; $('#api-key').type=show?'text':'password';$('#show-key').textContent=show?'隐藏密钥':'显示密钥'; });
 function setForm(value) {
   for (const name of Object.keys(defaults)) form.elements[name].value = name === 'extra_params' ? JSON.stringify(value[name] ?? defaults[name],null,2) : value[name] ?? defaults[name];
   form.elements.duration.value = (value.extra_params ?? defaults.extra_params).duration;
@@ -56,28 +44,42 @@ function payload() {
   return value;
 }
 const quote = value => `'${String(value).replaceAll("'", "'\\''")}'`;
-let command = '';
+let previewPayload;
+const localTools = mountLocalTools({ getVideoCommand: curlPreview, getKey: () => apiKey });
+function previewContainsKey(value, key) {
+  const pending = [value];
+  while (pending.length) {
+    const item = pending.pop();
+    if (typeof item === 'string' && item.includes(key)) return true;
+    if (item && typeof item === 'object') {
+      for (const [name, field] of Object.entries(item)) pending.push(name, field);
+    }
+  }
+  return false;
+}
+function curlPreview() {
+  if (!previewPayload) throw new Error('请检查视频参数中的 extra_params JSON。');
+  if (apiKey && previewContainsKey(previewPayload, apiKey)) throw new Error('视频参数包含店内 token key，已阻止显示和复制。');
+  return [
+    'curl --request POST --fail-with-body --http1.1',
+    `  --url ${quote(H3_ENDPOINT)}`,
+    '  --header "Authorization: Bearer $H3_API_KEY"',
+    ...Object.entries(previewPayload).map(([k,v]) => `  --form-string ${quote(`${k}=${k === 'extra_params' ? JSON.stringify(v) : v}`)}`),
+    '  --output h3-video.mp4',
+  ].join(' \\\n');
+}
 function updatePreview() {
-  try {
-    const value = payload(); save('generation',value);
-    command = ['curl --request POST --fail-with-body --http1.1', "  --url 'https://token.agi.bar/minimax-h3/head/v1/videos/sync'", '  --header "Authorization: Bearer $H3_API_KEY"', ...Object.entries(value).map(([k,v]) => `  --form-string ${quote(`${k}=${k === 'extra_params' ? JSON.stringify(v) : v}`)}`), '  --output h3-video.mp4'].join(' \\\n');
-    $('#command').textContent = command;
-  } catch { command = ''; $('#command').textContent = '请检查 extra_params JSON。'; }
+  try { previewPayload = payload(); save('generation', previewPayload); }
+  catch { previewPayload = null; }
+  localTools.refresh();
 }
 setForm(load('generation', defaults));
 $('#reset').addEventListener('click', () => setForm(defaults));
 form.elements.duration.addEventListener('input', () => { try { const extra = JSON.parse(form.elements.extra_params.value); extra.duration = Number(form.elements.duration.value); form.elements.extra_params.value = JSON.stringify(extra,null,2); } catch {} });
 form.elements.extra_params.addEventListener('input', () => { try { form.elements.duration.value = JSON.parse(form.elements.extra_params.value).duration; } catch {} });
 form.addEventListener('input', updatePreview);
-$('#copy').addEventListener('click', async () => { try { await navigator.clipboard.writeText(command); $('#copy').textContent = '已复制'; } catch { $('#copy').textContent = '请选中命令复制'; } });
-const setupPrompt = model => model === 'kimi'
-  ? `请帮助配置本机可兼容 OpenAI Chat Completions 的 IDE / agent 工具。Kimi K3.1 Pro：Base URL=https://token.agi.bar/v1；API Key=${settings.apiKey}；准确模型名=k3.1-pro；Authorization: Bearer <API key>。先检查目标工具是否支持自定义 Chat Completions；Codex / Claude 原生协议不一定兼容，不要把它当作已支持。若需要桥接，先说明并征得我同意；凭证仅存本机。用 Hi、max_tokens:1、stream:false 做一次最小验证。此接入仅在店内内网有效，遵循上游额度与策略，额度由上游策略决定。`
-  : `请帮助在本机配置 MiniMax H3 视频生成工具；它不是 coding / chat 模型，不能替代 Codex 或 Claude 的推理模型。POST https://token.agi.bar/minimax-h3/head/v1/videos/sync；Authorization: Bearer ${settings.apiKey}；使用 curl --http1.1 --fail-with-body 和 multipart --form-string。参数示例：prompt="A paper boat on water",width=1024,height=576,aspect_ratio=16:9,fps=24,seed=1101,num_inference_steps=50,flow_shift=12,extra_params={"task":"t2va","duration":5,"audio_flow_shift":3}。成功应为 MP4；先检查 HTTP 状态再保存视频。凭证仅存本机；健康探测使用刻意缺少 prompt 的 JSON，服务端应在参数校验阶段返回 HTTP 400，且不会创建视频任务。它不能证明视频生成可用。生成会消耗额度，实际生成前由我确认。此接入仅在店内内网有效，遵循上游额度与策略。`;
-for (const model of ['minimax','kimi']) $(`#copy-setup-${model}`).addEventListener('click', async () => {
-  try { await navigator.clipboard.writeText(setupPrompt(model)); $(`#${model}-setup-status`).textContent = '已复制。请粘贴至本地 Codex / Claude / IDE agent。'; }
-  catch { $(`#${model}-setup-status`).textContent = '剪贴板不可用，请从接入配置复制信息。'; }
-});
 let active, resultUrl;
+let connected = false;
 function persistHistory() {
   if (save('history',history)) return;
   // Retain metadata when localStorage cannot hold another video.
@@ -106,11 +108,16 @@ function showJob(job, blob) {
 function busy(value) {
   for (const element of form.elements) element.disabled = value && element.id !== 'cancel';
   $('#cancel').hidden = !value; $('#reset').disabled = value; $('#clear-history').disabled = value;
+  syncVideoConnection();
+  modelBusyChanged();
   renderHistory();
 }
 const toDataURL = blob => new Promise((resolve,reject) => { const reader = new FileReader(); reader.onload = () => resolve(reader.result); reader.onerror = reject; reader.readAsDataURL(blob); });
 form.addEventListener('submit', async event => {
   event.preventDefault(); if (active) return;
+  if (!apiKey) { focusKey(); return; }
+  if (discovery) { $('#h3-status').textContent = '请等模型目录刷新完成。'; return; }
+  if (!connected || !tabs.some(tab => tab.model.capability === 'h3-video')) { $('#h3-status').textContent = '请先连接并确认目录已发现 H3。'; return; }
   let value; try { value = payload(); } catch { $('#h3-status').textContent = '请检查 extra_params JSON。'; return; }
   const job = { id:crypto.randomUUID(),created:Date.now(),status:'running',message:'等待同步接口返回。' };
   history.unshift(job); history = history.slice(0,10); persistHistory();
@@ -118,7 +125,6 @@ form.addEventListener('submit', async event => {
   const tick = () => { $('#h3-status').textContent = `生成中 · ${Math.floor((Date.now()-job.created)/1000)} 秒。请保持页面开启。`; };
   tick(); const interval = setInterval(tick,1000); const timeout = setTimeout(() => controller.abort(),1200000);
   try {
-    const apiKey = settings.apiKey;
     const response = await fetch(H3_ENDPOINT,h3Request(value,apiKey,controller.signal));
     job.httpStatus = response.status;
     job.elapsedMs = Date.now()-job.created;
@@ -139,55 +145,290 @@ $('#cancel').addEventListener('click', () => active?.abort());
 $('#clear-history').addEventListener('click', () => { history=[];persistHistory();renderHistory();$('#result').replaceChildren();if(resultUrl)URL.revokeObjectURL(resultUrl); });
 renderHistory(); if (history[0]) showJob(history[0]);
 
-const healthControllers = { minimax: null, kimi: null };
-async function checkHealth(model) {
-  if (healthControllers[model]) return;
-  const controller = healthControllers[model] = new AbortController();
-  const button = $(`#check-${model}`), status = $(`#${model}-health-status`);
-  button.disabled = true; status.textContent = '正在探测…';
-  const timeout = setTimeout(() => controller.abort(), model === 'kimi' ? 50000 : 15000);
-  try {
-    const response = await fetch(model === 'kimi' ? KIMI_ENDPOINT : H3_ENDPOINT, model === 'kimi' ? kimiRequest(settings.apiKey,controller.signal) : h3HealthRequest(settings.apiKey,controller.signal));
-    if (model === 'minimax') {
-      status.textContent = response.status === 400
-        ? 'H3 参数校验已返回 HTTP 400，接口可达；本次请求刻意缺少 prompt，未创建视频任务。此结果不能证明视频生成可用。'
-        : `接口已返回 HTTP ${response.status}。健康探测使用刻意无效的请求，未提交生成参数；不能证明视频生成可用。`;
-    } else {
-      const bytes = await readLimited(response,65536); let data;
-      try { data = JSON.parse(new TextDecoder().decode(bytes)); } catch {}
-      status.textContent = isAvailable(response,data) ? `Kimi K3.1 Pro 已可用 · HTTP ${response.status}，最小 Chat Completion 成功。` : `HTTP ${response.status}：尚未确认 Kimi 可用。`;
-    }
-  } catch { status.textContent = '连接失败或超时；请检查店内 WiFi、上游 CORS 与服务状态。浏览器无法区分这些原因。'; }
-  finally { clearTimeout(timeout); healthControllers[model] = null; button.disabled = false; }
+function syncVideoConnection() {
+  $('#generate').disabled = Boolean(active || discovery) || !connected || activeModel?.capability !== 'h3-video';
+  $('#h3-connection').textContent = connected ? '视频生成走独立接口。' : '等待确认 AGI Bar 连接。';
 }
-for (const model of ['minimax','kimi']) $(`#check-${model}`).addEventListener('click', () => checkHealth(model));
-let chatController;
-const savedChat = load('kimi-chat', {});
-$('#kimi-prompt').value = typeof savedChat?.prompt === 'string' ? savedChat.prompt : '请用一句话介绍你自己。';
-$('#kimi-result').textContent = typeof savedChat?.result === 'string' ? savedChat.result : '尚无对话结果。';
-$('#kimi-prompt').addEventListener('input', () => save('kimi-chat',{prompt:$('#kimi-prompt').value,result:$('#kimi-result').textContent}));
-$('#kimi-form').addEventListener('submit', async event => {
-  event.preventDefault(); if (chatController) return;
-  const controller = new AbortController(); const prompt = $('#kimi-prompt').value;
-  let request; try { request = kimiRequest(settings.apiKey,controller.signal,prompt,Number($('#kimi-tokens').value)); }
-  catch (error) { $('#kimi-status').textContent = error.message; return; }
-  chatController = controller; $('#send-kimi').disabled = true; $('#cancel-kimi').hidden = false;
-  $('#kimi-status').textContent = '等待 Kimi 回复…';
-  const timeout = setTimeout(() => controller.abort(),50000);
+
+const chat = mountChat({ getKey: () => connected && !discovery ? apiKey : '', load, save, onBusy: modelBusyChanged });
+const panels = {
+  'h3-video': { id: 'minimax' },
+  chat: { id: 'chat', select: chat.select },
+};
+const modelTabs = $('#model-tabs');
+const modelsStatus = $('#models-status');
+const refresh = $('#refresh-models');
+let tabs = [];
+let desiredTab = load('tab', null);
+if (desiredTab === 'kimi') desiredTab = legacyChatId;
+let discovery;
+let hasCatalog = false;
+let activeModel;
+
+function selectTab(tab, remember = false) {
+  activeModel = tab?.model;
+  syncTools();
+  if (remember && tab) {
+    desiredTab = tab.model.id;
+    save('tab', desiredTab);
+  }
+  for (const entry of tabs) {
+    const selected = entry === tab;
+    entry.button.classList.toggle('active', selected);
+    entry.button.setAttribute('aria-selected', String(selected));
+    entry.button.tabIndex = selected ? 0 : -1;
+  }
+  for (const [capability, { id, select }] of Object.entries(panels)) {
+    const selected = tab?.model.capability === capability;
+    const panel = $(`#${id}`);
+    panel.hidden = !selected;
+    if (selected) panel.setAttribute('aria-labelledby', tab.button.id);
+    select?.(selected ? tab.model.id : null);
+  }
+  syncVideoConnection();
+}
+
+function renderTabs(models) {
+  const focused = document.activeElement;
+  const focusedModel = tabs.find(tab => tab.button === focused)?.model.id;
+  tabs = models.map((model, index) => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.id = `tab-model-${index}`;
+    button.textContent = model.capability === 'h3-video' ? `${model.name} · 视频` : model.name;
+    button.setAttribute('role', 'tab');
+    button.setAttribute('aria-controls', panels[model.capability].id);
+    const tab = { model, button };
+    button.addEventListener('click', () => selectTab(tab, true));
+    return tab;
+  });
+  modelTabs.replaceChildren(...tabs.map(tab => tab.button));
+  const selected = tabs.find(tab => tab.model.id === desiredTab) || tabs.find(tab => tab.model.capability === 'chat') || tabs[0];
+  selectTab(selected);
+  if (focusedModel) (tabs.find(tab => tab.model.id === focusedModel) || selected)?.button.focus();
+  return selected;
+}
+
+bindTabKeyboard(modelTabs, () => tabs.map(tab => tab.button), index => selectTab(tabs[index], true));
+
+const usageTabs = [
+  { button: $('#use-tab-playground'), panel: $('#use-playground') },
+  { button: $('#use-tab-tools'), panel: $('#local-tools') },
+];
+function selectUsage(index) {
+  for (const [position, { button, panel }] of usageTabs.entries()) {
+    const selected = position === index;
+    button.setAttribute('aria-selected', String(selected));
+    button.tabIndex = selected ? 0 : -1;
+    panel.hidden = !selected;
+  }
+}
+for (const [index, { button }] of usageTabs.entries()) {
+  button.addEventListener('click', () => selectUsage(index));
+}
+bindTabKeyboard($('#use-tabs'), () => usageTabs.map(tab => tab.button), selectUsage);
+selectUsage(0);
+
+const NEED_KEY = '需要店内 token key 才能连接。';
+const KEY_DELAY = 400;
+let keyTimer;
+let queuedKey;
+let lastAttempt;
+
+function catalogStatus() {
+  return tabs.length ? `已连接 · 发现 ${tabs.length} 个模型` : '已连接 · 目录暂无支持的模型';
+}
+function cancelDiscovery() {
+  discovery?.controller.abort();
+  discovery = null;
+}
+
+async function discoverModels(key, { fromForm = false } = {}) {
+  if (discovery?.key === key) return;
+  cancelDiscovery();
+  const controller = new AbortController();
+  const request = discovery = { key, controller };
+  lastAttempt = key;
+  syncAccess();
+  modelsStatus.textContent = '正在检查连接并获取模型…';
+  const timeout = setTimeout(() => controller.abort(), 15000);
   try {
-    const apiKey = settings.apiKey;
-    const response = await fetch(KIMI_ENDPOINT,request);
-    const bytes = await readLimited(response,65536);
-    if (containsSecret(bytes,apiKey)) throw new Error('上游响应包含密钥，已阻止显示或保存。');
-    let data; try { data = JSON.parse(new TextDecoder().decode(bytes)); } catch {}
-    if (!isAvailable(response,data)) throw new Error(`HTTP ${response.status}：未收到有效 Chat Completion。`);
-    const content = data.choices.find(choice => choice?.message)?.message?.content;
-    $('#kimi-result').textContent = typeof content === 'string' ? content : '接口已返回有效消息，但没有可显示的文本内容。';
-    save('kimi-chat',{prompt,result:$('#kimi-result').textContent});
-    $('#kimi-status').textContent = `回复完成 · HTTP ${response.status}`;
-  } catch (error) { $('#kimi-status').textContent = controller.signal.aborted ? '等待已取消或超时；上游可能仍在处理或计费。' : error instanceof TypeError ? '连接失败，请检查店内 WiFi 与上游 CORS。' : error.message; }
-  finally { clearTimeout(timeout); chatController = null; $('#send-kimi').disabled = false; $('#cancel-kimi').hidden = true; }
+    const response = await fetch(MODELS_ENDPOINT, modelsRequest(key, controller.signal));
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw new Error(upstreamError(response.status));
+    }
+    const data = await readJson(response, key, 256 * 1024);
+    if (discovery !== request) return;
+    controller.signal.throwIfAborted();
+    const models = modelCatalog(data, key);
+    const moveFocus = fromForm && config.contains(document.activeElement);
+    if (key !== apiKey) {
+      apiKey = key;
+      save('settings', { apiKey });
+    }
+    connected = true;
+    hasCatalog = true;
+    const selected = renderTabs(models);
+    syncAccess();
+    if (moveFocus) selected?.button.focus();
+    modelsStatus.textContent = catalogStatus();
+  } catch (error) {
+    if (discovery !== request) return;
+    if (key === apiKey) connected = false;
+    const previous = connected ? '仍使用原有连接。' : tabs.length ? '仍显示上次获取的模型。' : '';
+    modelsStatus.textContent = `无法获取模型列表。${previous} ${requestError(error, controller.signal)}`;
+    if (key === personalKey(keyInput.value)) warning.textContent = '未能连接。请检查 key 或店内网络，再用「刷新模型」重试。';
+    syncAccess();
+  } finally {
+    clearTimeout(timeout);
+    if (discovery === request) {
+      discovery = null;
+      syncAccess();
+    }
+  }
+}
+
+const keyInput = $('#api-key');
+const config = $('#config');
+const workspace = $('#model-workspace');
+const showKey = $('#show-key');
+const warning = $('#storage-warning');
+function syncAccess() {
+  const ready = hasCatalog && tabs.length > 0;
+  workspace.hidden = !ready;
+  modelTabs.hidden = !ready;
+  $('#playground-gate').hidden = ready;
+  $('#playground-gate').textContent = hasCatalog ? '目录暂无可试用的模型。' : '连接后即可在此试用模型。';
+  syncRefresh();
+  syncVideoConnection();
+  syncTools();
+  chat.sync();
+}
+function syncRefresh() {
+  refresh.hidden = !apiKey && !personalKey(keyInput.value);
+  refresh.disabled = Boolean(keyTimer || discovery || active || chat.busy());
+}
+function modelBusyChanged() {
+  syncRefresh();
+  if (active || chat.busy() || keyTimer || !queuedKey) return;
+  const { key, retry } = queuedKey;
+  queuedKey = null;
+  if (key === personalKey(keyInput.value)) connectEnteredKey({ retry });
+}
+function syncTools() {
+  const model = hasCatalog ? activeModel : null;
+  $('#tools-gate').hidden = Boolean(model);
+  $('#tools-model').hidden = !model;
+  $('#tools-model').textContent = model?.name || '';
+  $('#tools-gate').textContent = hasCatalog ? '目录暂无可接入的模型。' : '连接后可复制文字提示词、OpenCode CLI 配置或视频命令。';
+  localTools.select(model);
+}
+function focusKey() { keyInput.focus(); }
+function maskKey() {
+  keyInput.type = 'password';
+  showKey.textContent = '显示';
+  showKey.setAttribute('aria-pressed', 'false');
+}
+function stopKeyTimer() {
+  clearTimeout(keyTimer);
+  keyTimer = null;
+}
+
+function connectEnteredKey({ fromForm = false, retry = false, resume = false } = {}) {
+  stopKeyTimer();
+  const key = personalKey(keyInput.value);
+  syncRefresh();
+  if (!key) {
+    if (keyInput.value.trim() || fromForm || retry) {
+      keyInput.setAttribute('aria-invalid', 'true');
+      warning.textContent = '请输入完整的店内 token key（以 sk-agibar- 开头，共 53 个字符）。';
+    }
+    return;
+  }
+  keyInput.setAttribute('aria-invalid', 'false');
+  if (discovery?.key === key || (!retry && (key === lastAttempt || (connected && key === apiKey)))) return;
+  if (active || chat.busy()) {
+    if (key !== apiKey || resume) {
+      queuedKey = { key, retry };
+      warning.textContent = '当前请求结束后，将自动检查店内 token key。';
+    }
+    return;
+  }
+  queuedKey = null;
+  warning.textContent = '';
+  maskKey();
+  void discoverModels(key, { fromForm });
+}
+
+function onKeyInput(event) {
+  stopKeyTimer();
+  queuedKey = null;
+  const key = personalKey(keyInput.value);
+  if (discovery && discovery.key !== apiKey && discovery.key !== key) {
+    cancelDiscovery();
+    lastAttempt = connected ? apiKey : null;
+    modelsStatus.textContent = connected ? catalogStatus() : apiKey ? '可刷新模型以重新连接。' : NEED_KEY;
+    syncAccess();
+  }
+  keyInput.setAttribute('aria-invalid', 'false');
+  warning.textContent = '';
+  const alreadyConnected = connected && key === apiKey;
+  if (alreadyConnected && !discovery) modelsStatus.textContent = catalogStatus();
+  if (key && key === lastAttempt && !alreadyConnected && !discovery) {
+    warning.textContent = '此 key 尚未通过验证。可用「刷新模型」重试。';
+  }
+  if (!event.isComposing && keyInput.value.trim() && !alreadyConnected && (!key || key !== lastAttempt)) {
+    keyTimer = setTimeout(() => connectEnteredKey(), KEY_DELAY);
+  }
+  syncRefresh();
+}
+
+keyInput.value = apiKey;
+keyInput.addEventListener('input', onKeyInput);
+keyInput.addEventListener('compositionend', onKeyInput);
+refresh.addEventListener('click', () => connectEnteredKey({ retry: true }));
+$('#connection-form').addEventListener('submit', event => {
+  event.preventDefault();
+  connectEnteredKey({ fromForm: true });
 });
-$('#cancel-kimi').addEventListener('click', () => chatController?.abort());
-$('#clear-kimi').addEventListener('click', () => { $('#kimi-result').textContent = '尚无对话结果。'; save('kimi-chat',{prompt:$('#kimi-prompt').value}); });
-window.addEventListener('pagehide',()=>{active?.abort();chatController?.abort();for(const controller of Object.values(healthControllers))controller?.abort();});
+$('#forget-key').addEventListener('click', () => {
+  if (active || chat.busy()) {
+    warning.textContent = '请等待或取消当前模型请求，再清除店内 token key。';
+    return;
+  }
+  stopKeyTimer();
+  queuedKey = null;
+  lastAttempt = null;
+  cancelDiscovery();
+  apiKey = '';
+  connected = false;
+  hasCatalog = false;
+  try { localStorage.removeItem(namespace + 'settings'); } catch {}
+  keyInput.value = '';
+  keyInput.setAttribute('aria-invalid', 'false');
+  maskKey();
+  modelsStatus.textContent = NEED_KEY;
+  renderTabs([]);
+  syncAccess();
+  warning.textContent = '已清除店内 token key。';
+});
+showKey.addEventListener('click', () => {
+  const show = keyInput.type === 'password';
+  keyInput.type = show ? 'text' : 'password';
+  showKey.textContent = show ? '隐藏' : '显示';
+  showKey.setAttribute('aria-pressed', String(show));
+});
+
+renderTabs([]);
+syncAccess();
+if (apiKey) void discoverModels(apiKey);
+window.addEventListener('pagehide', () => {
+  stopKeyTimer(); queuedKey = null; active?.abort(); cancelDiscovery(); chat.abort();
+});
+window.addEventListener('pageshow', event => {
+  if (!event.persisted) return;
+  modelsStatus.textContent = connected ? catalogStatus() : apiKey ? '可刷新模型以重新连接。' : NEED_KEY;
+  syncAccess();
+  if (personalKey(keyInput.value)) connectEnteredKey({ retry: true, resume: true });
+});
